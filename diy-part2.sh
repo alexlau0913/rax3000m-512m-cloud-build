@@ -1,10 +1,29 @@
 #!/bin/bash
 # diy-part2.sh — 在更新 feeds 之后执行
-# 功能：修改 DTS 分区（适配 256M Flash）+ 可选定制
+# 功能：按 FLASH_MB 修改 DTS 的 ubi 分区大小
+#
+# 必须和 U-Boot 里选中的布局严格对应：
+#   128 -> U-Boot 布局 "114m"     ubi 0x7200000  (114MB)
+#   256 -> U-Boot 布局 "default"  ubi 0xFA80000  (250.5MB)
+#   512 -> U-Boot 布局 "512m"     ubi 0x1FA80000 (506.5MB)
+#
+# 不传 FLASH_MB 时默认 512（512M 硬改机）。
 set -e
 
+FLASH_MB="${FLASH_MB:-512}"
+
+case "$FLASH_MB" in
+  128) UBI_REG="0x7200000"  ;;   # 0x8000000(128M)  - 0x580000 = 0x7200000  = 114MB
+  256) UBI_REG="0xFA80000"  ;;   # 0x10000000(256M) - 0x580000 = 0xFA80000  = 250.5MB
+  512) UBI_REG="0x1FA80000" ;;   # 0x20000000(512M) - 0x580000 = 0x1FA80000 = 506.5MB
+  *)
+    echo "❌ ERROR: FLASH_MB 只支持 128 / 256 / 512（当前: $FLASH_MB）" >&2
+    exit 1
+    ;;
+esac
+
 # ============================================================
-# 【核心】将 ubi 分区从 114MB 改为 250.5MB，适配 256M Flash
+# 一、定位 DTS
 # ============================================================
 DTS_NAND="target/linux/mediatek/dts/mt7981b-cmcc-rax3000m-nand.dtso"
 DTS_FALLBACK="target/linux/mediatek/dts/mt7981b-cmcc-rax3000m.dts"
@@ -22,16 +41,14 @@ else
 fi
 
 echo "=== 目标 DTS: $DTS ==="
+echo "=== 目标 Flash: ${FLASH_MB}M -> ubi = ${UBI_REG} ==="
 
-# 原始 128M Flash:  reg = <0x580000 0x7200000>   (114MB)
-# 目标 256M Flash:  reg = <0x580000 0xFA80000>   (250.5MB)
-#   计算: 0x10000000(256M) - 0x580000(起始偏移) = 0xFA80000
-sed -i 's/reg = <0x580000 0x7200000>;/reg = <0x580000 0xFA80000>;/' "$DTS"
+# ============================================================
+# 二、改 ubi 分区大小（不管上游写的是哪个尺寸，统一改成目标值）
+# ============================================================
+sed -i -E "s|reg = <0x580000 0x[0-9A-Fa-f]+>;|reg = <0x580000 ${UBI_REG}>;|" "$DTS"
 
-# ---- 校验：替换必须真的生效 ----
-# 若上游改了分区定义格式，sed 会"静默失败"，编出来的固件仍是 114MB 分区，
-# 刷进去才发现空间没变大。这里直接让编译失败，比编出错误固件安全。
-if ! grep -q 'reg = <0x580000 0xFA80000>;' "$DTS"; then
+if ! grep -q "reg = <0x580000 ${UBI_REG}>;" "$DTS"; then
   echo "❌ ERROR: ubi 分区替换失败！" >&2
   echo "    当前文件里的分区定义：" >&2
   grep -n 'partition@580000' -A 4 "$DTS" >&2 || true
@@ -39,8 +56,8 @@ if ! grep -q 'reg = <0x580000 0xFA80000>;' "$DTS"; then
   exit 1
 fi
 
-echo "=== ✅ ubi 分区已扩大为 250.5MB ==="
-grep -A5 'partition@580000' "$DTS"
+echo "=== ✅ ubi 分区已设为 ${UBI_REG} ==="
+grep -A4 'partition@580000' "$DTS"
 
 # ============================================================
 # 可选定制（按需取消注释）
@@ -53,6 +70,6 @@ grep -A5 'partition@580000' "$DTS"
 # sed -i 's/luci-theme-bootstrap/luci-theme-argon/g' feeds/luci/collections/luci/Makefile
 
 # 修改主机名
-# sed -i 's/ImmortalWrt/RAX3000M-256M/g' package/base-files/files/bin/config_generate
+# sed -i "s/ImmortalWrt/RAX3000M-${FLASH_MB}M/g" package/base-files/files/bin/config_generate
 
 echo "=== diy-part2.sh 执行完毕 ==="
